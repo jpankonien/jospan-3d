@@ -452,7 +452,7 @@ const parsed = {};
 const getFont = id => parsed[id] || (parsed[id] = opentype.parse(b64(FONTS.find(f => f.id === id).data)));
 
 const store = { get() { try { return JSON.parse(localStorage.getItem('nameplate.v1') || '{}'); } catch (e) { return {}; } }, set(v) { try { localStorage.setItem('nameplate.v1', JSON.stringify(v)); } catch (e) {} } };
-const S = Object.assign({ name: 'Rebekah', font: 'roboto', size: 100, spacing: 0, offset: 0, mode: 'raised', units: 'in', pw: 2, ph: 0.75, radius: 0, thick: 2, depth: 1, margin: 3, plate: 'Green', text: 'Orange' }, store.get());
+const S = Object.assign({ name: 'Name', font: 'roboto', size: 100, spacing: 0, offset: 0, mode: 'raised', units: 'in', pw: 2, ph: 0.75, radius: 0, thick: 2, depth: 1, margin: 3, plate: 'Green', text: 'Orange' }, store.get());
 if (!COLORS.some(c => c[0] === S.plate)) S.plate = COLORS[0][0];
 if (!COLORS.some(c => c[0] === S.text)) S.text = COLORS[Math.min(5, COLORS.length - 1)][0];
 let customFont = null, customName = '';
