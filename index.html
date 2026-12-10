@@ -517,8 +517,7 @@ const parsed = {};
 const getFont = id => parsed[id] || (parsed[id] = opentype.parse(b64(FONTS.find(f => f.id === id).data)));
 
 const store = { get() { try { return JSON.parse(localStorage.getItem('nameplate.v2') || '{}'); } catch (e) { return {}; } }, set(v) { try { localStorage.setItem('nameplate.v2', JSON.stringify(v)); } catch (e) {} } };
-const DEF = { font: 'roboto', size: 0, autoFit: true, dir: 'h', tracking: 0, kern: 100, sx: 100, sy: 100, rot: 0, dx: 0, dy: 0, mode: 'raised', units: 'in', pw: 2, ph: 0.75, radius: 0, thick: 2, depth: 1, margin: 3, plate: 'Green', text: 'Orange' };
-const S = Object.assign({ name: 'Name' }, DEF, store.get());
+const DEF = { font: 'roboto', size: 11.7, autoFit: false, dir: 'h', tracking: 2, kern: 105, sx: 97, sy: 160, rot: 0, dx: 0, dy: 0, mode: 'raised', units: 'in', pw: 2, ph: 1, radius: 0, thick: 2, depth: 1, margin: 3, plate: 'Green', text: 'Orange' };const S = Object.assign({ name: 'Name' }, DEF, store.get());
 S.rot = 0; if (S.dir !== 'v') S.dir = 'h';
 let needFit = !(S.size > 0), customId = 0, shape = null, shapeKey = '';
 if (!COLORS.some(c => c[0] === S.plate)) S.plate = COLORS[0][0];
@@ -609,7 +608,7 @@ const syncAll = () => {
 };
 let undoS = null;
 $('reset').addEventListener('click', () => {
-  undoS = Object.assign({}, S); Object.assign(S, DEF); needFit = true; syncAll(); changed();
+  undoS = Object.assign({}, S); Object.assign(S, DEF); needFit = !(S.size > 0); syncAll(); changed();
   const st = $('status'); st.className = 'status'; st.textContent = 'Settings reset. ';
   const u = document.createElement('button'); u.type = 'button'; u.textContent = 'Undo';
   u.addEventListener('click', () => { if (!undoS) return; Object.assign(S, undoS); undoS = null; needFit = false; syncAll(); changed(); st.textContent = 'Reset undone.'; });
