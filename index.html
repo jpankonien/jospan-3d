@@ -84,7 +84,7 @@ const COLORS = [
       <div class="views"><button data-v="angle">Angle</button><button data-v="top">Top</button><button data-v="front">Front</button></div>
       <div class="dims" id="dims">…</div>
     </div>
-    <div class="hint">Drag to turn it, scroll or pinch to zoom. The STL is one solid part; colors come from a filament change in the slicer.</div>
+    <div class="hint" id="hint">Drag to turn it, scroll or pinch to zoom.</div>
   </div>
   <p class="warn" id="warn" hidden></p>
 </div>
@@ -117,6 +117,9 @@ input[type=range]{width:100%;accent-color:var(--acc);height:32px}
 .seg button{min-height:46px;border:0;background:transparent;cursor:pointer;font-weight:600}
 .seg button[aria-pressed=true]{background:var(--acc);color:#fff}
 .seg.dir{margin:4px 0 10px}
+.seg.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+[hidden]{display:none!important}
+.multi{display:flex;flex-wrap:wrap;gap:8px}.multi button{flex:1 1 170px}
 .note{font-size:13px;color:var(--mute);margin:6px 0 0}
 details{border-top:1px solid var(--line);padding-top:12px}
 summary{cursor:pointer;font-weight:600;min-height:32px}
@@ -157,7 +160,7 @@ summary{cursor:pointer;font-weight:600;min-height:32px}
   </div>
   <div>
     <h2>Lettering</h2>
-    <div class="seg" role="group" aria-label="Lettering style"><button data-m="raised">Raised</button><button data-m="engraved">Engraved</button></div>
+    <div class="seg three" role="group" aria-label="Lettering style"><button data-m="raised">Raised</button><button data-m="engraved">Engraved</button><button data-m="flush">Flush (inlay)</button></div>
     <p class="note" id="modeNote"></p>
   </div>
   <details id="adv">
@@ -179,6 +182,7 @@ summary{cursor:pointer;font-weight:600;min-height:32px}
     <p class="plan" id="plan"></p>
   </div>
   <button class="dl" id="dl">Download STL</button>
+  <div class="multi" id="multi"><button class="ghost" id="dl3mf" type="button">Download 3MF</button><button class="ghost" id="dlParts" type="button">2 STLs (.zip)</button></div>
   <p class="status" id="status" role="status"></p>
   <div class="send" id="sendBox" hidden>
     <button class="sendbtn" id="sendOpen" aria-expanded="false"></button>
@@ -452,15 +456,56 @@ summary{cursor:pointer;font-weight:600;min-height:32px}
         T.push([a[0], a[1], z0], [b[0], b[1], z1], [a[0], a[1], z1]); tags.push(tag);
       }
     };
-    face([ring], 0, false, 0);
-    wall(ring, 0, hB, false, 0);
     // background region = plate minus letters, built from the same vertices
     const bg = [[ring, ...L.map(p => cw(p[0]))]];
     L.forEach(p => p.slice(1).forEach(h => bg.push([ccw(h), ...L.filter(q => q !== p && inside(q[0][0], h)).map(q => cw(q[0]))])));
+    const done = () => ({ tris: T, tags });
+    if (mode === 'prism') { // letters alone, from (total - depth) up to total
+      const z0 = total - depth;
+      L.forEach(poly => { face(poly, total, true, 1); face(poly, z0, false, 1); poly.forEach(r => wall(r, z0, total, false, 1)); });
+      return done();
+    }
+    if (mode === 'slab') { face([ring], 0, false, 0); wall(ring, 0, total, false, 0); face([ring], total, true, 0); return done(); }
+    if (mode === 'pocket') { // plate with letter-shaped pockets (or holes when depth = total), flat top
+      const z = total - depth, through = z <= 1e-6;
+      if (through) bg.forEach(poly => face(poly, 0, false, 0)); else face([ring], 0, false, 0);
+      wall(ring, 0, total, false, 0);
+      bg.forEach(poly => face(poly, total, true, 0));
+      if (!through) L.forEach(poly => face(poly, z, true, 0));
+      L.forEach(poly => poly.forEach(r => wall(r, through ? 0 : z, total, true, 0)));
+      return done();
+    }
+    face([ring], 0, false, 0);
+    wall(ring, 0, hB, false, 0);
     bg.forEach(poly => face(poly, hB, true, 0));
     L.forEach(poly => face(poly, hL, true, 1));
     L.forEach(poly => poly.forEach(r => mode === 'raised' ? wall(r, hB, hL, false, 1) : wall(r, hL, hB, true, 0)));
     return { tris: T, tags };
+  };
+
+  // Two separate bodies for multi-material printers. flush: flat top, letters inlaid; raised: base plate + letters on top.
+  E.parts = (lay, mode, total, depth) => mode === 'flush'
+    ? { plate: E.mesh(lay, 'pocket', total, depth), letters: E.mesh(lay, 'prism', total, depth) }
+    : { plate: E.mesh(lay, 'slab', total - depth, 0), letters: E.mesh(lay, 'prism', total, depth) };
+
+  // 3MF: one object made of several parts, each with its own name and display colour
+  E.to3mf = function (parts, objName) {
+    const esc = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
+    const objs = parts.map((pt, i) => {
+      const map = new Map(), V = [], Tr = [], id = v => { const k = v[0].toFixed(5) + ',' + v[1].toFixed(5) + ',' + v[2].toFixed(5); let n = map.get(k); if (n === undefined) { n = V.length; map.set(k, n); V.push(`<vertex x="${v[0].toFixed(5)}" y="${v[1].toFixed(5)}" z="${v[2].toFixed(5)}"/>`); } return n; };
+      for (let t = 0; t < pt.mesh.tris.length; t += 3) { const a = id(pt.mesh.tris[t]), b = id(pt.mesh.tris[t + 1]), c = id(pt.mesh.tris[t + 2]); if (a !== b && b !== c && a !== c) Tr.push(`<triangle v1="${a}" v2="${b}" v3="${c}"/>`); }
+      return `<object id="${i + 2}" name="${esc(pt.name)}" type="model" pid="1" pindex="${i}"><mesh><vertices>${V.join('')}</vertices><triangles>${Tr.join('')}</triangles></mesh></object>`;
+    });
+    const gid = parts.length + 2;
+    const model = '<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">' +
+      '<metadata name="Title">' + esc(objName) + '</metadata><resources><basematerials id="1">' +
+      parts.map(pt => `<base name="${esc(pt.name)}" displaycolor="${esc(pt.color.toUpperCase())}FF"/>`).join('') + '</basematerials>' + objs.join('') +
+      `<object id="${gid}" name="${esc(objName)}" type="model"><components>` + parts.map((_, i) => `<component objectid="${i + 2}"/>`).join('') + '</components></object>' +
+      `</resources><build><item objectid="${gid}"/></build></model>`;
+    const ct = '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>';
+    const rels = '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
+    const enc = new TextEncoder();
+    return E.zip([{ name: '[Content_Types].xml', data: enc.encode(ct) }, { name: '_rels/.rels', data: enc.encode(rels) }, { name: '3D/3dmodel.model', data: enc.encode(model) }]);
   };
 
   E.stl = function (m, name) {
@@ -481,20 +526,22 @@ summary{cursor:pointer;font-weight:600;min-height:32px}
 
   // Minimal stored (uncompressed) ZIP holding one file
   const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
-  E.zip = function (fname, data) {
-    data = new Uint8Array(data); let crc = 0xFFFFFFFF; for (const b of data) crc = CRC[(crc ^ b) & 255] ^ (crc >>> 8); crc = (crc ^ 0xFFFFFFFF) >>> 0;
-    const nm = new TextEncoder().encode(fname), L = 30 + nm.length, Cn = 46 + nm.length;
-    const out = new Uint8Array(L + data.length + Cn + 22), dv = new DataView(out.buffer);
-    const hdr = (o, sig, central) => {
-      dv.setUint32(o, sig, true); let p = o + 4; if (central) { dv.setUint16(p, 20, true); p += 2; }
-      dv.setUint16(p, 20, true); dv.setUint16(p + 2, 0x0800, true); dv.setUint16(p + 4, 0, true); dv.setUint16(p + 6, 0, true); dv.setUint16(p + 8, 0x21, true);
-      dv.setUint32(p + 10, crc, true); dv.setUint32(p + 14, data.length, true); dv.setUint32(p + 18, data.length, true); dv.setUint16(p + 22, nm.length, true); dv.setUint16(p + 24, 0, true);
-      return p + 26;
-    };
-    let p = hdr(0, 0x04034b50, false); out.set(nm, p); out.set(data, L);
-    const c0 = L + data.length; p = hdr(c0, 0x02014b50, true);
-    dv.setUint16(p, 0, true); dv.setUint16(p + 2, 0, true); dv.setUint16(p + 4, 0, true); dv.setUint32(p + 6, 0, true); dv.setUint32(p + 10, 0, true); out.set(nm, p + 14);
-    const e = c0 + Cn; dv.setUint32(e, 0x06054b50, true); dv.setUint16(e + 8, 1, true); dv.setUint16(e + 10, 1, true); dv.setUint32(e + 12, Cn, true); dv.setUint32(e + 16, c0, true);
+  // Minimal stored (uncompressed) ZIP. E.zip(name, data) or E.zip([{name, data}, ...])
+  E.zip = function (files, data) {
+    if (typeof files === 'string') files = [{ name: files, data }];
+    const enc = new TextEncoder(), chunks = [], central = []; let off = 0;
+    const head = (n, fields) => { const b = new Uint8Array(n), dv = new DataView(b.buffer); let p = 0; for (const [w, v] of fields) { if (w === 4) dv.setUint32(p, v >>> 0, true); else dv.setUint16(p, v, true); p += w; } return b; };
+    for (const f of files) {
+      const d = f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data), nm = enc.encode(f.name);
+      let crc = 0xFFFFFFFF; for (let i = 0; i < d.length; i++) crc = CRC[(crc ^ d[i]) & 255] ^ (crc >>> 8); crc = (crc ^ 0xFFFFFFFF) >>> 0;
+      const common = [[2, 20], [2, 0x0800], [2, 0], [2, 0], [2, 0x21], [4, crc], [4, d.length], [4, d.length], [2, nm.length], [2, 0]];
+      chunks.push(head(30, [[4, 0x04034b50], ...common]), nm, d);
+      central.push(head(46, [[4, 0x02014b50], [2, 20], ...common, [2, 0], [2, 0], [2, 0], [4, 0], [4, off]]), nm);
+      off += 30 + nm.length + d.length;
+    }
+    const cdSize = central.reduce((t, c) => t + c.length, 0);
+    const all = [...chunks, ...central, head(22, [[4, 0x06054b50], [2, 0], [2, 0], [2, files.length], [2, files.length], [4, cdSize], [4, off], [2, 0]])];
+    const out = new Uint8Array(all.reduce((t, c) => t + c.length, 0)); let p = 0; for (const c of all) { out.set(c, p); p += c.length; }
     return out;
   };
 
@@ -517,8 +564,9 @@ const parsed = {};
 const getFont = id => parsed[id] || (parsed[id] = opentype.parse(b64(FONTS.find(f => f.id === id).data)));
 
 const store = { get() { try { return JSON.parse(localStorage.getItem('nameplate.v2') || '{}'); } catch (e) { return {}; } }, set(v) { try { localStorage.setItem('nameplate.v2', JSON.stringify(v)); } catch (e) {} } };
-const DEF = { font: 'roboto', size: 11.7, autoFit: false, dir: 'h', tracking: 2, kern: 105, sx: 97, sy: 160, rot: 0, dx: 0, dy: 0, mode: 'raised', units: 'in', pw: 2, ph: .75, radius: 0, thick: 2, depth: 1, margin: 3, plate: 'Green', text: 'Orange' };const S = Object.assign({ name: 'Name' }, DEF, store.get());
-S.rot = 0; if (S.dir !== 'v') S.dir = 'h';
+const DEF = { font: 'roboto', size: 11.7, autoFit: false, dir: 'h', tracking: 2, kern: 105, sx: 97, sy: 160, rot: 0, dx: 0, dy: 0, mode: 'engraved', units: 'in', pw: 2, ph: 1, radius: 0, thick: 2, depth: 1, margin: 3, plate: 'Green', text: 'Orange' };
+const S = Object.assign({ name: 'Name' }, DEF, store.get());
+S.rot = 0; if (S.dir !== 'v') S.dir = 'h'; if (!['raised', 'engraved', 'flush'].includes(S.mode)) S.mode = 'raised';
 let needFit = !(S.size > 0), customId = 0, shape = null, shapeKey = '';
 if (!COLORS.some(c => c[0] === S.plate)) S.plate = COLORS[0][0];
 if (!COLORS.some(c => c[0] === S.text)) S.text = COLORS[Math.min(5, COLORS.length - 1)][0];
@@ -572,14 +620,19 @@ document.querySelectorAll('.seg button[data-d]').forEach(b => b.addEventListener
 }));
 const syncMode = () => {
   document.querySelectorAll('.seg button[data-m]').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === S.mode));
-  const base = (S.thick - S.depth).toFixed(1).replace(/\.0$/, '');
+  const d = Math.min(S.depth, S.mode === 'flush' ? S.thick : S.thick - 0.4), base = +(S.thick - d).toFixed(2), flush = S.mode === 'flush';
   $('modeNote').textContent = S.mode === 'raised'
-    ? `Letters stand ${S.depth} mm up from a ${base} mm plate (${S.thick} mm total). For two colors, add a filament change at ${base} mm in your slicer.`
-    : `Letters are cut ${S.depth} mm into a ${S.thick} mm plate. For two colors, add a filament change at ${base} mm.`;
-  const l = layers();
-  $('plan').innerHTML = `Base (0–${base} mm): <b></b> · Top (${base}–${S.thick} mm): <b></b>`;
-  const bs = $('plan').querySelectorAll('b'); bs[0].textContent = l.base; bs[1].textContent = l.top;
-  if ($('sendTitle')) $('sendTitle').textContent = `File: ${title()}.stl`;
+    ? `Letters stand ${d} mm up from a ${base} mm plate (${S.thick} mm total). One color printer: add a filament change at ${base} mm. Multi-head or AMS: use the 3MF, which has the plate and letters as separate bodies.`
+    : S.mode === 'engraved'
+      ? `Letters are cut ${d} mm into a ${S.thick} mm plate. For two colors, add a filament change at ${base} mm.`
+      : `Flat ${S.thick} mm plate with the letters inlaid ${d} mm deep${base <= 0 ? ' (all the way through)' : ''}. The plate and letters are separate bodies: open the 3MF and give each part its own filament.`;
+  const l = layers(), plan = $('plan');
+  plan.innerHTML = flush ? 'Plate: <b></b> · Letters: <b></b>' : `Base (0–${base} mm): <b></b> · Top (${base}–${S.thick} mm): <b></b>`;
+  const bs = plan.querySelectorAll('b'); bs[0].textContent = l.base; bs[1].textContent = l.top;
+  $('dl').hidden = flush; $('multi').hidden = S.mode === 'engraved';
+  $('dl3mf').className = flush ? 'dl' : 'ghost';
+  $('hint').textContent = 'Drag to turn it, scroll or pinch to zoom. ' + (flush ? 'Two bodies, plate and letters, each its own color.' : S.mode === 'raised' ? 'The STL is one part (filament change); the 3MF has two bodies for multi-head printers.' : 'One part; colors come from a filament change in the slicer.');
+  if ($('sendTitle')) $('sendTitle').textContent = `File: ${title()}.${flush ? '3mf' : 'stl'}`;
 };
 const toMM = v => S.units === 'in' ? v * 25.4 : v;
 const fromMM = v => S.units === 'in' ? +(v / 25.4).toFixed(3) : +v.toFixed(2);
@@ -588,7 +641,7 @@ $('units').value = S.units;
 $('units').addEventListener('change', () => { const w = toMM(S.pw), h = toMM(S.ph); S.units = $('units').value; S.pw = fromMM(w); S.ph = fromMM(h); $('pw').value = S.pw; $('ph').value = S.ph; $('pw').step = $('ph').step = S.units === 'in' ? 0.01 : 0.5; changed(); });
 // ---- filament colors ----
 const hexOf = n => (COLORS.find(c => c[0] === n) || COLORS[0])[1];
-const layers = () => S.mode === 'raised' ? { base: S.plate, top: S.text } : { base: S.text, top: S.plate };
+const layers = () => S.mode === 'engraved' ? { base: S.text, top: S.plate } : { base: S.plate, top: S.text };
 const cleanPart = t => t.replace(/[^\p{L}\p{N} ._-]+/gu, '').replace(/\s+/g, ' ').trim();
 const title = () => { const l = layers(); return `${cleanPart(S.name) || 'Name'} - ${l.base} - ${l.top}`; };
 const renderSwatches = () => {
@@ -616,9 +669,9 @@ $('reset').addEventListener('click', () => {
 });
 
 // ---- build ----
-let mesh = null, lay = null, timer = 0;
+let mesh = null, lay = null, parts = null, timer = 0;
 const params = () => {
-  let W = toMM(S.pw), H = toMM(S.ph), thick = Math.max(0.6, S.thick), depth = Math.min(S.depth, thick - 0.4);
+  let W = toMM(S.pw), H = toMM(S.ph), thick = Math.max(0.6, S.thick), depth = Math.min(S.depth, S.mode === 'flush' ? thick : thick - 0.4);
   W = Math.min(Math.max(W, 10), 400); H = Math.min(Math.max(H, 5), 400);
   return { W, H, thick, depth, margin: Math.min(Math.max(S.margin, 1), Math.min(W, H) / 2 - 1), radius: S.radius || 0 };
 };
@@ -634,7 +687,10 @@ function build() {
     if ((needFit || !(S.size > 0)) && shape.length) { S.size = Math.max(2, Math.min(smax, Math.floor(PlateEngine.fit(tp) * 10) / 10)); store.set(S); syncSliders(); }
     needFit = false;
     lay = PlateEngine.layout(Object.assign(tp, { size: S.size }));
-    mesh = PlateEngine.mesh(lay, S.mode, p.thick, p.depth);
+    if (S.mode === 'flush') {
+      parts = PlateEngine.parts(lay, 'flush', p.thick, p.depth);
+      mesh = PlateEngine.mesh(lay, 'raised', p.thick, 0); // preview only: flat top, plate and letter faces side by side
+    } else { parts = null; mesh = PlateEngine.mesh(lay, S.mode, p.thick, p.depth); }
   } catch (e) { console.error(e); $('warn').hidden = false; $('warn').textContent = "Couldn't build that combination. Try another font or setting."; $('busy').classList.remove('on'); return; }
   mesh.p = p; mesh.n = mesh.tags.length;
   const missing = [...S.name].filter(ch => ch.trim() && font.charToGlyphIndex(ch) === 0);
@@ -645,7 +701,7 @@ function build() {
   $('warn').hidden = !warn.length; $('warn').textContent = warn.join(' ');
   const inch = v => (v / 25.4).toFixed(2);
   $('dims').innerHTML = `Plate <b>${p.W.toFixed(1)} × ${p.H.toFixed(1)}</b> mm (${inch(p.W)}″ × ${inch(p.H)}″) · text <b>${lay.tw.toFixed(1)} × ${lay.th.toFixed(1)}</b> mm`;
-  $('dl').disabled = !lay.letters.length; $('busy').classList.remove('on');
+  $('dl').disabled = $('dl3mf').disabled = $('dlParts').disabled = !lay.letters.length; $('busy').classList.remove('on');
   prepare(); draw();
 }
 function changed() { store.set(S); $('busy').classList.add('on'); clearTimeout(timer); timer = setTimeout(build, 90); }
@@ -720,17 +776,25 @@ document.querySelectorAll('.views button').forEach(b => b.addEventListener('clic
 let saver = null; const inClaude = typeof window.claude === 'object' && window.claude && typeof window.claude.use === 'function';
 if (inClaude) { $('dl').textContent = 'Download STL (zipped)'; window.claude.use('downloads').then(d => { saver = d; if (!d) $('status').textContent = "Saving files isn't available in this view. Open this page in a browser on a computer or phone."; }).catch(() => {}); }
 const safeName = () => (S.name.trim() || 'nameplate').replace(/[^\p{L}\p{N} _-]+/gu, '').trim().replace(/\s+/g, '_').slice(0, 40) || 'nameplate';
-$('dl').addEventListener('click', async () => {
-  if (!mesh || !lay.letters.length) return;
-  const stl = PlateEngine.stl(mesh, S.name), fn = `${title()}.stl`, kb = Math.round(stl.byteLength / 1024);
-  if (inClaude) {
-    if (!saver) { $('status').textContent = "Saving files isn't available here yet. Wait a moment, or open this page in a browser."; return; }
-    try { await saver.save({ filename: `${title()}.zip`, data: new Blob([PlateEngine.zip(fn, stl)]) }); $('status').textContent = `Saved. Unzip it to get ${fn} (${kb} KB).`; }
-    catch (err) { $('status').textContent = err && err.code === 'declined' ? 'Download cancelled.' : err && err.code === 'host_unavailable' ? "This app can't save files. Open the page in a browser instead." : 'Download failed: ' + (err && err.message || err); }
+const getParts = () => parts || PlateEngine.parts(lay, S.mode, mesh.p.thick, mesh.p.depth);
+const make3mf = () => { const pr = getParts(); return PlateEngine.to3mf([{ name: `Plate - ${S.plate}`, color: hexOf(S.plate), mesh: pr.plate }, { name: `Letters - ${S.text}`, color: hexOf(S.text), mesh: pr.letters }], cleanPart(S.name) || 'Name plate'); };
+async function saveFile(fn, bytes, mime) {
+  const kb = Math.round(bytes.byteLength / 1024), st = $('status'); st.className = 'status';
+  if (inClaude) { // this view only saves zip files
+    if (!saver) { st.textContent = "Saving files isn't available here yet. Wait a moment, or open this page in a browser."; return; }
+    const isZip = fn.endsWith('.zip'), zn = isZip ? fn : fn.replace(/\.[^.]+$/, '') + '.zip';
+    try { await saver.save({ filename: zn, data: new Blob([isZip ? bytes : PlateEngine.zip(fn, bytes)]) }); st.textContent = isZip ? `Saved ${zn}.` : `Saved. Unzip it to get ${fn} (${kb} KB).`; }
+    catch (err) { st.textContent = err && err.code === 'declined' ? 'Download cancelled.' : err && err.code === 'host_unavailable' ? "This app can't save files. Open the page in a browser instead." : 'Download failed: ' + (err && err.message || err); }
   } else {
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([stl], { type: 'model/stl' })); a.download = fn; document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 4000); $('status').textContent = `Downloaded ${fn} (${kb} KB).`;
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes], { type: mime })); a.download = fn; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000); st.textContent = `Downloaded ${fn} (${kb} KB).`;
   }
+}
+$('dl').addEventListener('click', () => { if (mesh && lay.letters.length) saveFile(`${title()}.stl`, new Uint8Array(PlateEngine.stl(mesh, S.name)), 'model/stl'); });
+$('dl3mf').addEventListener('click', () => { if (mesh && lay.letters.length) saveFile(`${title()}.3mf`, make3mf(), 'model/3mf'); });
+$('dlParts').addEventListener('click', () => {
+  if (!mesh || !lay.letters.length) return; const pr = getParts();
+  saveFile(`${title()}.zip`, PlateEngine.zip([{ name: `${title()} - plate.stl`, data: PlateEngine.stl(pr.plate, S.name) }, { name: `${title()} - letters.stl`, data: PlateEngine.stl(pr.letters, S.name) }]), 'application/zip');
 });
 
 // ---- send for printing ----
@@ -757,14 +821,14 @@ if (canSend) {
     if (qty < 1 || qty > CONFIG.maxQuantity) { st.textContent = `Quantity must be 1 to ${CONFIG.maxQuantity}.`; st.classList.add('bad'); return; }
     const token = CONFIG.turnstileSiteKey && window.turnstile ? turnstile.getResponse() : '';
     if (CONFIG.turnstileSiteKey && !token) { st.textContent = 'Please finish the check above.'; st.classList.add('bad'); return; }
-    const stl = new Uint8Array(PlateEngine.stl(mesh, S.name)); let bin = '';
-    for (let i = 0; i < stl.length; i += 0x8000) bin += String.fromCharCode.apply(null, stl.subarray(i, i + 0x8000));
+    const flush = S.mode === 'flush', file = flush ? make3mf() : new Uint8Array(PlateEngine.stl(mesh, S.name)); let bin = '';
+    for (let i = 0; i < file.length; i += 0x8000) bin += String.fromCharCode.apply(null, file.subarray(i, i + 0x8000));
     const l = layers(), p = mesh.p;
     const payload = {
       title: title(), plateText: S.name.trim(), base: l.base, top: l.top, mode: S.mode,
       plateColor: S.plate, textColor: S.text, font: S.font === 'custom' ? 'custom: ' + customName : (FONTS.find(f => f.id === S.font) || {}).label,
-      size: `${p.W.toFixed(1)} x ${p.H.toFixed(1)} x ${p.thick} mm`, changeAt: +(p.thick - p.depth).toFixed(2),
-      customer: name, contact, quantity: qty, notes: $('fNotes').value.trim(), website: $('fWebsite').value, turnstile: token, stl: btoa(bin)
+      size: `${p.W.toFixed(1)} x ${p.H.toFixed(1)} x ${p.thick} mm`, changeAt: +(p.thick - p.depth).toFixed(2), depth: p.depth,
+      customer: name, contact, quantity: qty, notes: $('fNotes').value.trim(), website: $('fWebsite').value, turnstile: token, ...(flush ? { format: '3mf', file3mf: btoa(bin) } : { stl: btoa(bin) })
     };
     go.disabled = true; st.textContent = 'Sending…';
     try {
