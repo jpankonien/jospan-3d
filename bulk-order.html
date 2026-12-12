@@ -1069,7 +1069,15 @@ async function sendBulk(e) {
   try {
     if (!bulkJob || bulkJob.sig !== sig) {
       st.textContent = 'Starting your order…';
-      const res = await postJSON({ action: 'bulkStart', customer: name, contact, notes: $('bNotes').value.trim(), count: cart.length, totalQty: totalQty(), website: $('bWebsite').value, turnstile: token });
+      let res;
+      try {
+        res = await postJSON({ action: 'bulkStart', customer: name, contact, notes: $('bNotes').value.trim(), count: cart.length, totalQty: totalQty(), website: $('bWebsite').value, turnstile: token });
+      } catch (e0) {
+        // An older Code.gs doesn't know bulk orders and treats this as a single plate with no name
+        if (/Missing name text/.test(e0.message)) throw new Error('the order service hasn\'t been updated for bulk orders yet (the shop needs to deploy the new Code.gs as a new version). Nothing was uploaded.');
+        throw e0;
+      }
+      if (!res.token) throw new Error('the order service didn\'t start a bulk order. It may be running an older Code.gs. Nothing was uploaded.');
       bulkJob = { sig, token: res.token, ref: res.ref, done: new Set() };
     }
     for (let i = 0; i < cart.length; i++) {
@@ -1089,7 +1097,8 @@ async function sendBulk(e) {
     st.textContent = `Sent! ${n} design${n > 1 ? 's' : ''} (${q} plates) are in. Reference ${ref}. We'll reach out at ${contact}.`; st.classList.add('ok');
     $('bNotes').value = ''; go.textContent = 'Sent'; if (window.turnstile && CONFIG.turnstileSiteKey) turnstile.reset();
   } catch (err) {
-    st.textContent = `Couldn't finish sending: ${err.message}. Press Send order again to retry; plates already uploaded won't be sent twice.`; st.classList.add('bad');
+    const msg = err.message.replace(/\.$/, '');
+    st.textContent = bulkJob ? `Couldn't finish sending: ${msg}. Press Send order again to retry; plates already uploaded won't be sent twice.` : `Couldn't send: ${msg}.`; st.classList.add('bad');
     go.disabled = false;
   }
 }
