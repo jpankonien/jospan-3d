@@ -54,7 +54,7 @@ const COLORS = [
 #name:focus{border-color:var(--acc);outline:none}
 </style>
 <header class="top">
-  <h1><span id="hTitle">Name plate maker</span><small id="hSub">Type a name, tune it, download a print-ready STL.</small><a class="toplink" id="modeLink" href="bulk-order.html">Ordering several plates? Bulk order &rarr;</a></h1>
+  <h1><span id="hTitle">Name plate maker</span><small id="hSub">Type a name, tune it, download a print-ready STL.</small><a class="toplink" id="modeLink" href="bulk-order">Ordering several plates? Bulk order &rarr;</a></h1>
   <div class="namebox">
     <label for="name">Name on the plate</label>
     <input id="name" maxlength="40" autocomplete="off" spellcheck="false" value="Name">
@@ -620,6 +620,13 @@ summary{cursor:pointer;font-weight:600;min-height:32px}
 {
 const $ = id => document.getElementById(id);
 const BULK = false; // the bulk-order page is built with this set to true
+// On the live site, hide ".html" / "index.html" in the address bar (GitHub Pages serves /bulk-order and / directly)
+if (location.protocol === 'https:') {
+  try {
+    const clean = location.pathname.replace(/\/index\.html$/, '/').replace(/\.html$/, '');
+    if (clean !== location.pathname) history.replaceState(null, '', clean + location.search + location.hash);
+  } catch (e) {}
+}
 PlateEngine.init(opentype, polygonClipping, earcut);
 const b64 = s => { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; };
 
