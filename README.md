@@ -35,11 +35,39 @@ The filament change height (1 mm by default) is in the order email.
 ## 2. Publish the site on GitHub Pages with your subdomain
 
 1. Open `index.html` and find the **SITE SETTINGS** block near the top. Paste your `/exec` URL into `endpoint: ''`. You can also edit `COLORS` there to match the filament you stock. If you change color names, update `COLORS` in `Code.gs` too, because the backend rejects names it doesn't know.
-2. Create a new GitHub repo (for example `nameplate`) and upload `index.html` and `README.md`.
+2. Create a new GitHub repo (for example `nameplate`) and upload `index.html`, `bulk-order.html`, `filament.json` and `README.md` to the root of the repo (GitHub Pages serves `bulk-order.html` at both `/bulk-order.html` and `/bulk-order`). Both pages have their own SITE SETTINGS block, so paste the endpoint into both. `maxBulkItems` in the page should match `MAX_BULK_ITEMS` in `Code.gs`.
    **Don't commit your filled-in `Code.gs`.** It would publish your email address and folder ID, and a Turnstile secret if you add one.
 3. In the repo, go to **Settings → Pages**. Under Source, choose **Deploy from a branch**, branch `main`, folder `/ (root)`.
 4. **Subdomain:** at your DNS provider, add a **CNAME** record for the name you want (for example `plates`) pointing to `YOUR-GITHUB-USERNAME.github.io`. Then in **Settings → Pages → Custom domain**, enter `plates.yourdomain.com` and save. Once the DNS check passes, tick **Enforce HTTPS**.
 5. Recommended: verify the domain under **GitHub → Settings (your account) → Pages → Verified domains**. That stops anyone else from claiming your subdomain if the repo is ever removed.
+
+## Filament stock (filament.json)
+
+`filament.json` in the repo is your stock list. Both pages read it every time they open, and `Code.gs` checks every order against it.
+
+```json
+{
+  "PETG": {
+    "Orange": { "hex": "#FF854D", "inStock": true },
+    "Green":  { "hex": "#38AF69", "inStock": false }
+  },
+  "Silk PLA": {
+    "Gold":   { "hex": "#D4A017", "inStock": true }
+  }
+}
+```
+
+- **Out of stock:** change `true` to `false` and commit (the pencil icon on github.com or in the GitHub app). The site updates once Pages finishes deploying, usually within a minute or two.
+- **New color or material:** copy a line or a whole block. The names show up in the picker and in file titles (`Name - Material - Base - Top`). `hex` is only the preview color.
+- Keys starting with `_` (like `"_note"`) are ignored, so you can leave notes in the file.
+- Customers pick one material per plate. Out-of-stock colors show crossed out (set `hideOutOfStock: true` in the pages' SITE SETTINGS to hide them instead). A material with nothing in stock is greyed out.
+- If a color sells out while it's in someone's bulk cart, the review screen marks that plate in red and won't send until they pick another color.
+- **Typos are safe:** if the file can't be read (a missing comma, say), the pages keep the built-in COLORS list and the backend keeps the last good copy it read. Paste the file into jsonlint.com if you're unsure.
+- In `Code.gs`, set `INVENTORY_URL` to the file's address on your site, e.g. `https://plates.yourdomain.com/filament.json`. The backend re-reads it at most every 2 minutes. To see what it's using right now, open your `/exec` URL with `?inventory` on the end; `?inventory&refresh` makes it re-read the file immediately.
+
+## Bulk orders
+
+Customers design a plate, press **Add to cart**, and repeat. The cart is kept in their browser, so it survives a reload (plates made with an uploaded custom font can't be rebuilt after a reload and must be re-added). **Review order** shows a thumbnail, name, size, style, colors, font and a quantity stepper for each plate. Sending creates one subfolder in your Drive folder, `Bulk <ref> - <customer>`, holding the numbered model files (`01 - Name - base - top.stl` or `.3mf`), a preview JPG of each, and `Order summary.txt`. You get one email for the whole order. If the connection drops partway, pressing Send again resumes; plates already uploaded aren't duplicated.
 
 ## 3. Phone notifications (optional)
 
