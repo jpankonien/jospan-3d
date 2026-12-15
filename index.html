@@ -29,9 +29,14 @@ const CONFIG = {
   // Optional Cloudflare Turnstile site key (spam protection). Leave '' to turn off.
   turnstileSiteKey: '',
   maxQuantity: 20,
-  maxBulkItems: 40 // most designs in one bulk order (must match MAX_BULK_ITEMS in Code.gs)
+  maxBulkItems: 40, // most designs in one bulk order (must match MAX_BULK_ITEMS in Code.gs)
+  // Your stock list: filament.json next to this page in the repo. Edit that file to change materials,
+  // colors and what's in stock; no need to touch this page. '' = use the COLORS list below instead.
+  inventoryUrl: 'filament.json',
+  hideOutOfStock: false // true = out-of-stock colors disappear; false = they show crossed out
 };
-// Filament colors you stock. Names go into the print file title; hex is only for the preview.
+// BACKUP list only: used if filament.json can't be loaded (or inventoryUrl is ''). All treated as in stock.
+const BACKUP_MATERIAL = 'PETG';
 const COLORS = [
   ['Black', '#000000'], ['Space Grey', '#76797D'], ['Light Gray', '#D5D8DD'], ['White', '#F5F5F4'],
   ['Red', '#FF0000'], ['Magenta', '#C80181'], ['Pink', '#F79DBC'], ['Orange', '#FF854D'],
@@ -139,6 +144,14 @@ summary{cursor:pointer;font-weight:600;min-height:32px}
 .sw button{width:30px;height:30px;border-radius:50%;border:2px solid #0003;cursor:pointer;padding:0;position:relative}
 .sw button::after{content:"";position:absolute;inset:-7px}
 .sw button[aria-checked=true]{outline:3px solid var(--acc);outline-offset:2px}
+.sw button:disabled{cursor:not-allowed;opacity:.35}
+.sw button:disabled::before{content:"";position:absolute;left:calc(50% - 1px);top:-3px;bottom:-3px;width:2px;background:#c62828;transform:rotate(45deg)}
+.mats{display:flex;flex-wrap:wrap;gap:6px}
+.mats button{font:600 14px/1 system-ui,sans-serif;padding:9px 14px;border-radius:999px;border:2px solid var(--line);background:var(--card);color:inherit;cursor:pointer}
+.mats button[aria-checked=true]{border-color:var(--acc);background:var(--acc);color:#fff}
+.mats button:disabled{opacity:.45;cursor:not-allowed}
+.stockwarn{color:#c62828;font-size:14px;margin:8px 0 0}
+.cwarn{display:block;color:#c62828;font-size:13px}
 .plan{font-size:14px;margin:6px 0 0;background:var(--bg);border-radius:10px;padding:8px 12px}
 .plan b{font-weight:600}
 .send{border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:10px}
@@ -221,9 +234,11 @@ summary{cursor:pointer;font-weight:600;min-height:32px}
   </details>
   <div>
     <h2>Colors</h2>
+    <div class="cpick"><span>Material</span><div class="mats" id="matPick" role="radiogroup" aria-label="Material"></div></div>
     <div class="cpick"><span>Plate</span><div class="sw" id="swPlate" role="radiogroup" aria-label="Plate color"></div></div>
     <div class="cpick"><span>Letters</span><div class="sw" id="swText" role="radiogroup" aria-label="Letter color"></div></div>
     <p class="plan" id="plan"></p>
+    <p class="stockwarn" id="stockWarn" role="status" hidden></p>
   </div>
   <button class="dl" id="dl">Download STL</button>
   <div class="multi" id="multi"><button class="ghost" id="dl3mf" type="button">Download 3MF</button><button class="ghost" id="dlParts" type="button">2 STLs (.zip)</button></div>
@@ -638,12 +653,10 @@ const parsed = {};
 const getFont = id => parsed[id] || (parsed[id] = opentype.parse(b64(FONTS.find(f => f.id === id).data)));
 
 const store = { get() { try { return JSON.parse(localStorage.getItem('nameplate.v2') || '{}'); } catch (e) { return {}; } }, set(v) { try { localStorage.setItem('nameplate.v2', JSON.stringify(v)); } catch (e) {} } };
-const DEF = { font: 'roboto', size: 11.7, autoFit: false, dir: 'h', tracking: 2, kern: 105, sx: 97, sy: 160, rot: 0, dx: 0, dy: 0, mode: 'engraved', units: 'in', pw: 2, ph: 1, radius: 0, thick: 2, depth: 1, margin: 3, plate: 'Green', text: 'Orange' };
+const DEF = { font: 'roboto', size: 11.7, autoFit: false, dir: 'h', tracking: 2, kern: 105, sx: 97, sy: 160, rot: 0, dx: 0, dy: 0, mode: 'engraved', material: 'PETG', units: 'in', pw: 2, ph: 1, radius: 0, thick: 2, depth: 1, margin: 3, plate: 'Green', text: 'Orange' };
 const S = Object.assign({ name: 'Name' }, DEF, store.get());
 S.rot = 0; if (S.dir !== 'v') S.dir = 'h'; if (!['raised', 'engraved', 'flush'].includes(S.mode)) S.mode = 'raised';
 let needFit = !(S.size > 0), customId = 0, shape = null, shapeKey = '';
-if (!COLORS.some(c => c[0] === S.plate)) S.plate = COLORS[0][0];
-if (!COLORS.some(c => c[0] === S.text)) S.text = COLORS[Math.min(5, COLORS.length - 1)][0];
 let customFont = null, customName = '';
 
 // ---- controls ----
@@ -715,18 +728,96 @@ const fromMM = v => S.units === 'in' ? +(v / 25.4).toFixed(3) : +v.toFixed(2);
 $('units').value = S.units;
 $('units').addEventListener('change', () => { const w = toMM(S.pw), h = toMM(S.ph); S.units = $('units').value; S.pw = fromMM(w); S.ph = fromMM(h); $('pw').value = S.pw; $('ph').value = S.ph; $('pw').step = $('ph').step = S.units === 'in' ? 0.01 : 0.5; changed(); });
 // ---- filament colors ----
-const hexOf = n => (COLORS.find(c => c[0] === n) || COLORS[0])[1];
+// Inventory format (filament.json): { "PETG": { "Orange": { "hex": "#FF854D", "inStock": true }, ... }, "Silk PLA": { ... } }
+const normInv = raw => {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [m, cols] of Object.entries(raw)) {
+    const mat = String(m).trim().slice(0, 30);
+    if (!mat || mat.startsWith('_') || !cols || typeof cols !== 'object') continue;   // "_note" keys are comments
+    const o = {};
+    for (const [c, v] of Object.entries(cols)) {
+      const name = String(c).trim().slice(0, 30), obj = v && typeof v === 'object', hx = String((obj ? v.hex : v) || '').trim();
+      if (!name || name.startsWith('_')) continue;
+      o[name] = { hex: /^#[0-9a-f]{6}$/i.test(hx) ? hx : '#888888', inStock: !(obj && [false, 'false', 'no', 0].includes(v.inStock)) };
+    }
+    if (Object.keys(o).length) out[mat] = o;
+  }
+  return out;
+};
+let INV = normInv({ [BACKUP_MATERIAL]: Object.fromEntries(COLORS.map(c => [c[0], { hex: c[1] }])) });
+const colorInfo = (mat, n) => (INV[mat] || {})[n];
+const hexOf = (n, mat) => {
+  const c = colorInfo(mat, n); if (c) return c.hex;
+  for (const m in INV) if (INV[m][n]) return INV[m][n].hex;
+  const b = COLORS.find(x => x[0] === n); return b ? b[1] : '#888888';
+};
+const inStock = (mat, n) => !!(colorInfo(mat, n) || {}).inStock;
+const firstInStock = (mat, avoid) => { const ok = Object.keys(INV[mat] || {}).filter(k => INV[mat][k].inStock); return ok.find(k => k !== avoid) || ok[0]; };
+// '' when we can print this design, otherwise the reason we can't
+const problemOf = st => {
+  if (!INV[st.material]) return `${st.material || 'That material'} is no longer offered`;
+  for (const c of [st.plate, st.text]) {
+    const i = colorInfo(st.material, c);
+    if (!i) return `${st.material} ${c} is no longer offered`;
+    if (!i.inStock) return `${st.material} ${c} is out of stock`;
+  }
+  return '';
+};
+// Move the current design onto material/colors we actually have. Returns true if anything changed.
+const fixPick = () => {
+  const before = [S.material, S.plate, S.text].join('|');
+  if (!INV[S.material] || !firstInStock(S.material)) S.material = Object.keys(INV).find(m => firstInStock(m)) || Object.keys(INV)[0];
+  if (!inStock(S.material, S.plate)) S.plate = firstInStock(S.material, S.text) || S.plate;
+  if (!inStock(S.material, S.text)) S.text = firstInStock(S.material, S.plate) || S.text;
+  return before !== [S.material, S.plate, S.text].join('|');
+};
+const stockWarn = msg => { $('stockWarn').hidden = !msg; $('stockWarn').textContent = msg || ''; };
+fixPick();
 const layersOf = st => st.mode === 'engraved' ? { base: st.text, top: st.plate } : { base: st.plate, top: st.text };
 const layers = () => layersOf(S);
 const cleanPart = t => t.replace(/[^\p{L}\p{N} ._-]+/gu, '').replace(/\s+/g, ' ').trim();
-const titleOf = st => { const l = layersOf(st); return `${cleanPart(st.name) || 'Name'} - ${l.base} - ${l.top}`; };
+const titleOf = st => { const l = layersOf(st); return `${cleanPart(st.name) || 'Name'} - ${st.material} - ${l.base} - ${l.top}`; };
 const title = () => titleOf(S);
+const mkBtn = (attrs, text) => { const b = document.createElement('button'); b.type = 'button'; for (const k in attrs) b.setAttribute(k, attrs[k]); if (text) b.textContent = text; return b; };
 const renderSwatches = () => {
+  $('matPick').replaceChildren(...Object.keys(INV).map(m => {
+    const ok = !!firstInStock(m), b = mkBtn({ role: 'radio', 'data-mat': m, 'aria-checked': S.material === m }, ok ? m : m + ' (out of stock)');
+    b.disabled = !ok; return b;
+  }));
   for (const [id, key] of [['swPlate', 'plate'], ['swText', 'text']]) {
-    $(id).innerHTML = COLORS.map(c => `<button type="button" role="radio" data-c="${c[0]}" aria-checked="${S[key] === c[0]}" title="${c[0]}" aria-label="${c[0]}" style="background:${c[1]}"></button>`).join('');
+    $(id).replaceChildren(...Object.entries(INV[S.material] || {}).filter(([n, v]) => v.inStock || !CONFIG.hideOutOfStock || S[key] === n).map(([n, v]) => {
+      const lab = v.inStock ? n : n + ' (out of stock)', b = mkBtn({ role: 'radio', 'data-c': n, 'aria-checked': S[key] === n, title: lab, 'aria-label': lab });
+      b.style.background = v.hex; b.disabled = !v.inStock; return b;
+    }));
   }
 };
-['swPlate', 'swText'].forEach((id, i) => $(id).addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S[i ? 'text' : 'plate'] = b.dataset.c; renderSwatches(); syncMode(); store.set(S); draw(); }));
+const afterColor = () => { stockWarn(''); renderSwatches(); syncMode(); store.set(S); draw(); };
+$('matPick').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.disabled) return; S.material = b.dataset.mat; fixPick(); afterColor(); });
+['swPlate', 'swText'].forEach((id, i) => $(id).addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.disabled) return; S[i ? 'text' : 'plate'] = b.dataset.c; afterColor(); }));
+
+// Fetch the stock list. fix=true moves the current design off anything that ran out (used on page load);
+// before sending we pass fix=false so nothing changes behind the customer's back, and problemOf() stops the send.
+let invAt = 0;
+async function loadInventory(force, fix) {
+  if (!CONFIG.inventoryUrl || inClaude || location.protocol === 'file:') return false;
+  if (!force && Date.now() - invAt < 60000) return true;
+  try {
+    const u = new URL(CONFIG.inventoryUrl, location.href); u.searchParams.set('t', Date.now());   // skip GitHub's cache
+    const r = await fetch(u, { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const inv = normInv(await r.json());
+    if (!Object.keys(inv).length) throw new Error('no materials with colors in the file');
+    INV = inv; invAt = Date.now();
+  } catch (e) {
+    console.warn(`Couldn't load the filament list (${CONFIG.inventoryUrl}); using the last list we had.`, e);
+    return false;
+  }
+  if (fix && fixPick()) stockWarn('Some colors you had picked are out of stock, so we switched to ones we have.');
+  renderSwatches(); syncMode(); store.set(S); draw();
+  if (BULK) { renderCart(); if (!$('review').hidden) renderReview(); }
+  return true;
+}
 $('name').value = S.name;
 $('name').addEventListener('input', () => { S.name = $('name').value; if (S.autoFit) needFit = true; renderFonts(); syncMode(); changed(); });
 
@@ -738,7 +829,7 @@ const syncAll = () => {
 };
 let undoS = null;
 $('reset').addEventListener('click', () => {
-  undoS = Object.assign({}, S); Object.assign(S, DEF); needFit = !(S.size > 0); syncAll(); changed();
+  undoS = Object.assign({}, S); Object.assign(S, DEF); fixPick(); needFit = !(S.size > 0); syncAll(); changed();
   const st = $('status'); st.className = 'status'; st.textContent = 'Settings reset. ';
   const u = document.createElement('button'); u.type = 'button'; u.textContent = 'Undo';
   u.addEventListener('click', () => { if (!undoS) return; Object.assign(S, undoS); undoS = null; needFit = false; syncAll(); changed(); st.textContent = 'Reset undone.'; });
@@ -837,7 +928,7 @@ function draw() {
   const dpr = window.devicePixelRatio || 1, cw = view.clientWidth, ch = view.clientHeight;
   if (cv.width !== Math.round(cw * dpr) || cv.height !== Math.round(ch * dpr)) { cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr); }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, cw, ch);
-  paint(ctx, cw, ch, faces, mesh.p, cam, [hex(hexOf(S.plate)), hex(hexOf(S.text))], true);
+  paint(ctx, cw, ch, faces, mesh.p, cam, [hex(hexOf(S.plate, S.material)), hex(hexOf(S.text, S.material))], true);
 }
 let raf = 0; const redraw = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw); };
 const ro = new ResizeObserver(redraw); ro.observe(view);
@@ -859,7 +950,7 @@ let saver = null; const inClaude = typeof window.claude === 'object' && window.c
 if (inClaude) { $('dl').textContent = 'Download STL (zipped)'; window.claude.use('downloads').then(d => { saver = d; if (!d) $('status').textContent = "Saving files isn't available in this view. Open this page in a browser on a computer or phone."; }).catch(() => {}); }
 const safeName = () => (S.name.trim() || 'nameplate').replace(/[^\p{L}\p{N} _-]+/gu, '').trim().replace(/\s+/g, '_').slice(0, 40) || 'nameplate';
 const getParts = () => parts || PlateEngine.parts(lay, S.mode, mesh.p.thick, mesh.p.depth);
-const make3mf = () => { const pr = getParts(); return PlateEngine.to3mf([{ name: `Plate - ${S.plate}`, color: hexOf(S.plate), mesh: pr.plate }, { name: `Letters - ${S.text}`, color: hexOf(S.text), mesh: pr.letters }], cleanPart(S.name) || 'Name plate'); };
+const make3mf = () => { const pr = getParts(); return PlateEngine.to3mf([{ name: `Plate - ${S.material} ${S.plate}`, color: hexOf(S.plate, S.material), mesh: pr.plate }, { name: `Letters - ${S.material} ${S.text}`, color: hexOf(S.text, S.material), mesh: pr.letters }], cleanPart(S.name) || 'Name plate'); };
 async function saveFile(fn, bytes, mime) {
   const kb = Math.round(bytes.byteLength / 1024), st = $('status'); st.className = 'status';
   if (inClaude) { // this view only saves zip files
@@ -903,11 +994,14 @@ if (canSend) {
     if (qty < 1 || qty > CONFIG.maxQuantity) { st.textContent = `Quantity must be 1 to ${CONFIG.maxQuantity}.`; st.classList.add('bad'); return; }
     const token = CONFIG.turnstileSiteKey && window.turnstile ? turnstile.getResponse() : '';
     if (CONFIG.turnstileSiteKey && !token) { st.textContent = 'Please finish the check above.'; st.classList.add('bad'); return; }
+    go.disabled = true; st.textContent = 'Checking stock…'; await loadInventory(true, false); go.disabled = false;
+    const pb = problemOf(S);
+    if (pb) { st.textContent = `Sorry, ${pb}. Please pick another color above.`; st.classList.add('bad'); return; }
     const flush = S.mode === 'flush', file = flush ? make3mf() : new Uint8Array(PlateEngine.stl(mesh, S.name)); let bin = '';
     for (let i = 0; i < file.length; i += 0x8000) bin += String.fromCharCode.apply(null, file.subarray(i, i + 0x8000));
     const l = layers(), p = mesh.p;
     const payload = {
-      title: title(), plateText: S.name.trim(), base: l.base, top: l.top, mode: S.mode,
+      title: title(), plateText: S.name.trim(), base: l.base, top: l.top, mode: S.mode, material: S.material,
       plateColor: S.plate, textColor: S.text, font: S.font === 'custom' ? 'custom: ' + customName : (FONTS.find(f => f.id === S.font) || {}).label,
       size: `${p.W.toFixed(1)} x ${p.H.toFixed(1)} x ${p.thick} mm`, changeAt: +(p.thick - p.depth).toFixed(2), depth: p.depth,
       customer: name, contact, quantity: qty, notes: $('fNotes').value.trim(), website: $('fWebsite').value, turnstile: token, ...(flush ? { format: '3mf', file3mf: btoa(bin) } : { stl: btoa(bin) })
@@ -930,7 +1024,7 @@ if (canSend) {
 }
 // ================= bulk order: cart, review, send =================
 const fontLabel = st => st.font === 'custom' ? 'Custom: ' + (st.fontLabel || 'uploaded font') : (FONTS.find(f => f.id === st.font) || FONTS[0]).label;
-const make3mfOf = (st, pr) => PlateEngine.to3mf([{ name: `Plate - ${st.plate}`, color: hexOf(st.plate), mesh: pr.plate }, { name: `Letters - ${st.text}`, color: hexOf(st.text), mesh: pr.letters }], cleanPart(st.name) || 'Name plate');
+const make3mfOf = (st, pr) => PlateEngine.to3mf([{ name: `Plate - ${st.material} ${st.plate}`, color: hexOf(st.plate, st.material), mesh: pr.plate }, { name: `Letters - ${st.material} ${st.text}`, color: hexOf(st.text, st.material), mesh: pr.letters }], cleanPart(st.name) || 'Name plate');
 const b64enc = u => { let bin = ''; for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(bin); };
 // rebuild a saved design from its settings (after a page reload the cart keeps settings, not files)
 function computeModel(st) {
@@ -947,21 +1041,21 @@ function computeModel(st) {
 function itemPayload(it) {
   const st = it.st, md = it.model, p = md.p, l = layersOf(st);
   const file = st.mode === 'flush' ? make3mfOf(st, md.parts) : new Uint8Array(PlateEngine.stl(md.mesh, st.name));
-  return { title: titleOf(st), plateText: st.name.trim(), base: l.base, top: l.top, mode: st.mode, plateColor: st.plate, textColor: st.text, font: fontLabel(st),
+  return { title: titleOf(st), plateText: st.name.trim(), base: l.base, top: l.top, mode: st.mode, material: st.material, plateColor: st.plate, textColor: st.text, font: fontLabel(st),
     size: `${p.W.toFixed(1)} x ${p.H.toFixed(1)} x ${p.thick} mm`, changeAt: +(p.thick - p.depth).toFixed(2), depth: p.depth, quantity: it.qty,
     ...(st.mode === 'flush' ? { format: '3mf', file3mf: b64enc(file) } : { stl: b64enc(file) }) };
 }
 function thumbOf(m, st) {
   const c = document.createElement('canvas'); c.width = 480; c.height = 320; const g = c.getContext('2d');
   g.fillStyle = '#2c2e31'; g.fillRect(0, 0, 480, 320);
-  paint(g, 480, 320, facesOf(m), m.p, { yaw: -22, el: 50, zoom: 1 }, [hex(hexOf(st.plate)), hex(hexOf(st.text))], false);
+  paint(g, 480, 320, facesOf(m), m.p, { yaw: -22, el: 50, zoom: 1 }, [hex(hexOf(st.plate, st.material)), hex(hexOf(st.text, st.material))], false);
   return c.toDataURL('image/jpeg', 0.82);
 }
 function specsOf(st) {
   const p = params(st), inch = v => (v / 25.4).toFixed(2), d = +p.depth.toFixed(2);
   const style = (st.mode === 'raised' ? `Raised, letters ${d} mm high` : st.mode === 'engraved' ? `Engraved, letters ${d} mm deep` : `Flush inlay, letters ${d} mm deep (2 bodies)`) + (st.dir === 'v' ? ', vertical' : '');
   return [['Name', st.name.trim()], ['Size', `${inch(p.W)}″ × ${inch(p.H)}″ (${p.W.toFixed(1)} × ${p.H.toFixed(1)} mm), ${p.thick} mm thick`], ['Style', style],
-    ['Colors', `Plate ${st.plate} · Letters ${st.text}`], ['Font', `${fontLabel(st)}, ${st.size} mm`]];
+    ['Material', st.material], ['Colors', `Plate ${st.plate} · Letters ${st.text}`], ['Font', `${fontLabel(st)}, ${st.size} mm`]];
 }
 const el = (tag, props = {}, kids = []) => { const n = document.createElement(tag); Object.assign(n, props); for (const k of [].concat(kids)) n.append(k); return n; };
 
@@ -980,7 +1074,8 @@ function renderCart() {
       el('button', { type: 'button', textContent: 'Remove', onclick: () => removeItem(it.id) })]);
     list.append(el('li', { className: 'ci' + (it.id === editingId ? ' editing' : '') }, [
       el('img', { src: it.thumb, alt: '' }),
-      el('div', {}, [el('b', { textContent: titleOf(it.st) }), el('span', { textContent: `Qty ${it.qty} · ${specsOf(it.st)[1][1].split(' (')[0]}` })]), act]));
+      el('div', {}, [el('b', { textContent: titleOf(it.st) }), el('span', { textContent: `Qty ${it.qty} · ${specsOf(it.st)[1][1].split(' (')[0]}` }),
+        ...(problemOf(it.st) ? [el('span', { className: 'cwarn', textContent: `⚠ ${problemOf(it.st)}. Edit to pick another color.` })] : [])]), act]));
   });
   const n = cart.length;
   $('cartCount').textContent = n ? `${n} design${n > 1 ? 's' : ''} · ${totalQty()} plate${totalQty() > 1 ? 's' : ''}` : '';
@@ -992,6 +1087,8 @@ function addOrUpdate() {
   if (!mesh || !lay || !lay.letters.length || !S.name.trim()) { flash('Type a name first.', 'bad'); return; }
   const qty = Math.round(+$('addQty').value || 0);
   if (!(qty >= 1 && qty <= CONFIG.maxQuantity)) { flash(`Quantity must be 1 to ${CONFIG.maxQuantity}.`, 'bad'); return; }
+  const pb = problemOf(S);
+  if (pb) { flash(`Sorry, ${pb}. Please pick another color.`, 'bad'); return; }
   if (!editingId && cart.length >= CONFIG.maxBulkItems) { flash(`A bulk order can hold ${CONFIG.maxBulkItems} designs. Send this one and start another.`, 'bad'); return; }
   const st = JSON.parse(JSON.stringify(S)); if (st.font === 'custom') st.fontLabel = customName;
   const item = { id: editingId || Date.now().toString(36) + Math.random().toString(36).slice(2, 6), st, qty, thumb: thumbOf(mesh, S),
@@ -1005,7 +1102,8 @@ function startEdit(id) {
   if (it.st.font === 'custom' && !it.font) { flash('That plate used an uploaded font that is no longer loaded. Upload the font again, then remove and re-add the plate.', 'bad'); return; }
   Object.assign(S, JSON.parse(JSON.stringify(it.st))); if (it.font) customFont = it.font;
   editingId = id; needFit = false; $('name').value = S.name; $('addQty').value = it.qty;
-  syncAll(); changed(); renderCart();
+  const pb = problemOf(S); if (pb) fixPick();
+  syncAll(); changed(); renderCart(); stockWarn(pb ? `${pb}, so we switched to a color we have. Check the colors, then press Update item.` : '');
   $('addBtn').textContent = 'Update item'; $('cancelEdit').hidden = false;
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -1035,20 +1133,24 @@ function renderReview() {
       el('span', { className: 'step' }, [el('button', { type: 'button', textContent: '−', ariaLabel: 'Fewer', onclick: () => setQ(it.qty - 1) }), q, el('button', { type: 'button', textContent: '+', ariaLabel: 'More', onclick: () => setQ(it.qty + 1) })]),
       el('button', { type: 'button', className: 'rmbtn', textContent: 'Remove', onclick: () => removeItem(it.id) })]);
     const kids = [el('h3', { textContent: titleOf(it.st) }), specs, qrow];
+    const pb = problemOf(it.st);
+    if (pb) kids.push(el('p', { className: 'warnline' }, [`${pb}. `, el('button', { type: 'button', className: 'linkbtn', textContent: 'Edit this plate', onclick: () => { closeReview(); startEdit(it.id); } })]));
     if (it.st.font === 'custom' && !it.font) kids.push(el('p', { className: 'warnline', textContent: 'This plate used an uploaded font that is no longer loaded. Remove it, upload the font again and re-add it.' }));
     list.append(el('li', { className: 'ri' }, [el('img', { src: it.thumb, alt: 'Preview of ' + titleOf(it.st) }), el('div', {}, kids)]));
   });
   totals();
 }
 function totals() {
-  const n = cart.length;
-  $('revTotals').textContent = n ? `${n} design${n > 1 ? 's' : ''}, ${totalQty()} plate${totalQty() > 1 ? 's' : ''} in total. Check each one, then add your details and send.` : 'Your cart is empty.';
+  const n = cart.length, bad = cart.filter(it => problemOf(it.st)).length;
+  $('revTotals').textContent = !n ? 'Your cart is empty.' : bad
+    ? `${bad} plate${bad > 1 ? 's need' : ' needs'} a different color before you can send (marked in red).`
+    : `${n} design${n > 1 ? 's' : ''}, ${totalQty()} plate${totalQty() > 1 ? 's' : ''} in total. Check each one, then add your details and send.`;
   $('bulkGo').textContent = n ? `Send order (${n} design${n > 1 ? 's' : ''}, ${totalQty()} plates)` : 'Send order';
-  $('bulkGo').disabled = !n;
+  $('bulkGo').disabled = !n || bad > 0 || !CONFIG.endpoint || inClaude;
 }
 let ts2 = false;
 function openReview() {
-  if (!cart.length) return; lastFocus = document.activeElement; renderReview(); $('review').hidden = false; document.body.style.overflow = 'hidden'; $('revClose').focus();
+  if (!cart.length) return; lastFocus = document.activeElement; renderReview(); loadInventory(true, false); $('review').hidden = false; document.body.style.overflow = 'hidden'; $('revClose').focus();
   if (CONFIG.turnstileSiteKey && !ts2) { ts2 = true; window.onTs2 = () => turnstile.render('#turnstile2', { sitekey: CONFIG.turnstileSiteKey }); const sc = document.createElement('script'); sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTs2'; sc.async = true; document.head.appendChild(sc); }
 }
 function closeReview() { $('review').hidden = true; document.body.style.overflow = ''; if (lastFocus) lastFocus.focus(); }
@@ -1068,6 +1170,8 @@ async function sendBulk(e) {
   const name = $('bName').value.trim(), contact = $('bContact').value.trim();
   if (!cart.length) return;
   if (!name || !contact) { st.textContent = 'Please add your name and an email or phone number.'; st.classList.add('bad'); return; }
+  go.disabled = true; st.textContent = 'Checking stock…'; await loadInventory(true, false); go.disabled = false; st.textContent = '';
+  if (cart.some(it => problemOf(it.st))) { renderReview(); st.textContent = 'Some colors just went out of stock. Change the plates marked in red, then send.'; st.classList.add('bad'); return; }
   if (cart.some(it => it.st.font === 'custom' && !it.font)) { st.textContent = 'One plate needs its uploaded font again (see the red note above).'; st.classList.add('bad'); return; }
   const token = CONFIG.turnstileSiteKey && window.turnstile ? turnstile.getResponse() : '';
   if (CONFIG.turnstileSiteKey && !token && !bulkJob) { st.textContent = 'Please finish the check above.'; st.classList.add('bad'); return; }
@@ -1116,6 +1220,7 @@ if (BULK) {
   $('modeLink').href = './'; $('modeLink').innerHTML = '&larr; Just one plate';
   $('cart').hidden = false; $('cartAdd').hidden = false; $('addQty').max = CONFIG.maxQuantity;
   try { cart = (JSON.parse(localStorage.getItem(CART_KEY) || '[]') || []).filter(x => x && x.st && x.thumb).slice(0, CONFIG.maxBulkItems); } catch (e) { cart = []; }
+  cart.forEach(it => { if (!it.st.material) it.st.material = BACKUP_MATERIAL; });
   try { const c = JSON.parse(localStorage.getItem('nameplate.contact') || '{}'); $('bName').value = c.n || ''; $('bContact').value = c.c || ''; } catch (e) {}
   $('addBtn').addEventListener('click', addOrUpdate);
   $('cancelEdit').addEventListener('click', () => { stopEdit(); flash('Stopped editing. The cart item is unchanged.'); });
@@ -1128,6 +1233,7 @@ if (BULK) {
   renderCart();
 } else if (inClaude) { $('modeLink').hidden = true; }
 syncSliders(); renderFonts(); renderSwatches(); syncMode(); syncDir(); build();
+loadInventory(true, true);
 }
 </script>
 </body>
