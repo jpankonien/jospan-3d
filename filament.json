@@ -6,7 +6,7 @@
     "Light Gray": { "hex": "#D5D8DD", "inStock": false },
     "White": { "hex": "#F5F5F4", "inStock": true },
     "Red": { "hex": "#FF0000", "inStock": true },
-    "Magenta": { "hex": "#C80181", "inStock": false },
+    "Magenta": { "hex": "#C80181", "inStock": true },
     "Pink": { "hex": "#F79DBC", "inStock": true },
     "Orange": { "hex": "#FF854D", "inStock": true },
     "Gold": { "hex": "#CE8D00", "inStock": true },
